@@ -1,7 +1,6 @@
 // SvgView - hlavní okno aplikace.
 // Rychlé prohlížení SVG souborů s plným vzhledem (výplně i čáry),
-// zoomem, posunem a přetažením souboru do okna. Bez webového prohlížeče.
-using System.Text.RegularExpressions;
+// zoomem kolem kurzoru, posunem a přetažením souboru do okna.
 using Microsoft.Win32;
 using SkiaSharp;
 using Svg.Skia;
@@ -68,10 +67,10 @@ public class MainForm : Form
         // --- Události tlačítek ---
         _tlOtevrit.Click += (_, _) => ZobrazDialogOtevrit();
         _tlPrizpusobit.Click += (_, _) => PrizpusobitOknu();
-        _tlZoomIn.Click += (_, _) => NastavZoom(_zoom * 1.25f);
-        _tlZoomOut.Click += (_, _) => NastavZoom(_zoom / 1.25f);
+        _tlZoomIn.Click += (_, _) => ZoomKolemStredu(1.25f);
+        _tlZoomOut.Click += (_, _) => ZoomKolemStredu(1f / 1.25f);
         _tlJednaKJedne.Click += (_, _) => NastavZoom(1f);
-        _tlJenObrysy.CheckedChanged += (_, _) => { _jenObrysy = _tlJenObrysy.Checked; ZnovuNacist(); };
+        _tlJenObrysy.CheckedChanged += (_, _) => { _jenObrysy = _tlJenObrysy.Checked; NactiSvg(false); };
         _tlVychozi.Click += (_, _) => ZaregistrujJakoVychozi();
 
         // --- Události zoomu, posunu a přetažení ---
@@ -104,29 +103,19 @@ public class MainForm : Form
             return;
         }
         _cesta = cesta;
-        ZnovuNacist();
+        NactiSvg(true);
         Text = "SvgView - " + Path.GetFileName(cesta);
     }
 
-    // Znovu načte aktuální soubor (i po přepnutí režimu „jen obrysy").
-    private void ZnovuNacist()
+    // Načte SVG ze souboru. prizpusobit=true -> přizpůsobit oknu; false -> zachovat aktuální zoom.
+    private void NactiSvg(bool prizpusobit)
     {
         try
         {
             _svg?.Dispose();
             _svg = new SKSvg();
-
-            if (_jenObrysy)
-            {
-                // Režim „jen obrysy": načti upravený text SVG bez výplní
-                string text = File.ReadAllText(_cesta);
-                _svg.FromSvg(PrevedNaObrysy(text));
-                _svg.RebuildFromModel();
-            }
-            else
-            {
-                _svg.Load(_cesta);
-            }
+            _svg.Wireframe = _jenObrysy;   // nativní režim obrysů (včetně textu)
+            _svg.Load(_cesta);
 
             _obrazek = _svg.Picture;
             _okraje = _obrazek?.CullRect ?? SKRect.Empty;
@@ -138,7 +127,8 @@ public class MainForm : Form
                 return;
             }
 
-            PrizpusobitOknu();
+            if (prizpusobit) PrizpusobitOknu();
+            else Vykresli();
         }
         catch (Exception ex)
         {
@@ -159,7 +149,7 @@ public class MainForm : Form
         NastavZoom(m);
     }
 
-    // Nastaví zvětšení a překreslí obrázek.
+    // Nastaví zvětšení (bez posouvání) a překreslí.
     private void NastavZoom(float zoom)
     {
         _zoom = Math.Clamp(zoom, 0.05f, 64f);
@@ -167,17 +157,61 @@ public class MainForm : Form
         _popisStavu.Text = $"{_zoom * 100:0.#} %";
     }
 
+    // Zvětší/zmenší kolem středu panelu.
+    private void ZoomKolemStredu(float faktor)
+    {
+        var stred = new Point(_panel.ClientSize.Width / 2, _panel.ClientSize.Height / 2);
+        NastavZoomKolemBodu(_zoom * faktor, stred);
+    }
+
+    // Nastaví nové zvětšení tak, aby bod obrázku pod zadaným bodem panelu zůstal na místě.
+    private void NastavZoomKolemBodu(float novyZoom, Point bodVPanelu)
+    {
+        if (_obrazek == null) return;
+
+        float staryZoom = _zoom;
+        float scrollX = -_panel.AutoScrollPosition.X;
+        float scrollY = -_panel.AutoScrollPosition.Y;
+
+        // Obrazové souřadnice bodu pod kurzorem
+        float obrazX = (scrollX + bodVPanelu.X) / staryZoom;
+        float obrazY = (scrollY + bodVPanelu.Y) / staryZoom;
+
+        _zoom = Math.Clamp(novyZoom, 0.05f, 64f);
+        Vykresli();
+        _panel.PerformLayout();
+
+        // Posun scrollu tak, aby obrazový bod zůstal pod kurzorem
+        float novyScrollX = obrazX * _zoom - bodVPanelu.X;
+        float novyScrollY = obrazY * _zoom - bodVPanelu.Y;
+        _panel.AutoScrollPosition = new Point(
+            Math.Max(0, (int)Math.Round(novyScrollX)),
+            Math.Max(0, (int)Math.Round(novyScrollY)));
+
+        _popisStavu.Text = $"{_zoom * 100:0.#} %";
+    }
+
     // Vykreslí SVG do bitmapy s aktuálním zvětšením a zobrazí ji.
     private void Vykresli()
     {
-        if (_obrazek == null) { _obraz.Image = null; return; }
+        if (_svg == null || _obrazek == null) { _obraz.Image = null; return; }
 
         try
         {
-            using var ms = new MemoryStream();
-            _obrazek.ToImage(ms, SKColors.White, SKEncodedImageFormat.Png, 100, _zoom, _zoom,
-                SKColorType.Bgra8888, SKAlphaType.Premul, SKColorSpace.CreateSrgb());
-            ms.Position = 0;
+            int w = Math.Max(1, (int)Math.Ceiling(_okraje.Width * _zoom));
+            int h = Math.Max(1, (int)Math.Ceiling(_okraje.Height * _zoom));
+
+            var info = new SKImageInfo(w, h);
+            using var skBitmap = new SKBitmap(info);
+            using var canvas = new SKCanvas(skBitmap);
+            canvas.Clear(SKColors.White);
+            canvas.Scale(_zoom, _zoom);
+            canvas.Translate(-_okraje.Left, -_okraje.Top);
+            _svg.Draw(canvas);   // Draw respektuje nastavený režim Wireframe
+
+            using var image = SKImage.FromBitmap(skBitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            using var ms = new MemoryStream(data.ToArray());
 
             var stare = _obraz.Image;
             _obraz.Image = new Bitmap(ms);
@@ -190,12 +224,12 @@ public class MainForm : Form
         }
     }
 
-    // Zoom kolečkem myši.
+    // Zoom kolečkem myši (kolem kurzoru).
     private void PriKoleckuMysi(object? sender, MouseEventArgs e)
     {
         if (_obrazek == null) return;
         float faktor = e.Delta > 0 ? 1.15f : 1f / 1.15f;
-        NastavZoom(_zoom * faktor);
+        NastavZoomKolemBodu(_zoom * faktor, e.Location);
     }
 
     // Posun obrázku táhnutím levým tlačítkem myši.
@@ -246,8 +280,8 @@ public class MainForm : Form
         {
             case Keys.O: ZobrazDialogOtevrit(); e.Handled = true; break;
             case Keys.D0: PrizpusobitOknu(); e.Handled = true; break;
-            case Keys.Add: NastavZoom(_zoom * 1.25f); e.Handled = true; break;
-            case Keys.Subtract: NastavZoom(_zoom / 1.25f); e.Handled = true; break;
+            case Keys.Add: ZoomKolemStredu(1.25f); e.Handled = true; break;
+            case Keys.Subtract: ZoomKolemStredu(1f / 1.25f); e.Handled = true; break;
             case Keys.D1: NastavZoom(1f); e.Handled = true; break;
         }
     }
@@ -302,26 +336,5 @@ public class MainForm : Form
             MessageBox.Show("Registraci se nepodařilo dokončit:\n" + ex.Message, "SvgView",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
-    }
-
-    // Heuristika pro režim „jen obrysy": nahradí výplně za žádné.
-    private static string PrevedNaObrysy(string xml)
-    {
-        string vysledek = Regex.Replace(xml,
-            @"fill\s*=\s*""(?!none\b)[^""]*""",
-            "fill=\"none\"",
-            RegexOptions.IgnoreCase);
-        vysledek = Regex.Replace(vysledek,
-            @"(fill\s*:\s*)[^;""']+",
-            "$1none",
-            RegexOptions.IgnoreCase);
-
-        // Textovym elementum pridej obrys, aby po odstraneni vyplne zustaly viditelne
-        vysledek = Regex.Replace(vysledek,
-            @"<(text|tspan|textPath)\b(?![^>]*\bstroke\s*=)",
-            "<$1 stroke=\"#000000\" stroke-width=\"0.5\"",
-            RegexOptions.IgnoreCase);
-
-        return vysledek;
     }
 }
