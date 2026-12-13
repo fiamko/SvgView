@@ -121,6 +121,7 @@ public class MainForm : Form
                 // Režim „jen obrysy": načti upravený text SVG bez výplní
                 string text = File.ReadAllText(_cesta);
                 _svg.FromSvg(PrevedNaObrysy(text));
+                _svg.RebuildFromModel();
             }
             else
             {
