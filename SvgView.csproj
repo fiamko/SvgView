@@ -8,6 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>SvgView</AssemblyName>
     <RootNamespace>SvgView</RootNamespace>
+    <ApplicationIcon>app.ico</ApplicationIcon>
     <Version>1.0.0</Version>
     <Authors>fiamko</Authors>
     <Description>Rychlý minimalistický prohlížeč SVG souborů pro Windows.</Description>
