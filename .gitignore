@@ -9,3 +9,6 @@ publish/
 
 # Dočasné soubory
 *.tmp
+
+# Místní EXE (distribuuje se přes release)
+SvgView.exe
