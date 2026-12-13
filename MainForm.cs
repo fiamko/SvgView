@@ -1,6 +1,6 @@
 // SvgView - hlavní okno aplikace.
 // Rychlé prohlížení SVG souborů s plným vzhledem (výplně i čáry),
-// zoomem kolem kurzoru, posunem a přetažením souboru do okna.
+// plynulým zoomem kolem kurzoru, posunem a přetažením souboru do okna.
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
@@ -12,7 +12,6 @@ namespace SvgView;
 public class MainForm : Form
 {
     // --- Ovládací prvky ---
-    private readonly Panel _panel;                    // posuvný panel kolem obrázku
     private readonly PictureBox _obraz;               // zobrazení vykresleného obrázku
     private readonly ToolStripButton _tlOtevrit;
     private readonly ToolStripButton _tlPrizpusobit;
@@ -28,6 +27,7 @@ public class MainForm : Form
     private SKPicture? _obrazek;            // vykreslitelný obrázek (SKPicture)
     private SKRect _okraje = SKRect.Empty;  // hraniční obdélník kresby
     private float _zoom = 1f;               // aktuální zvětšení (1 = 100 %)
+    private PointF _pan = PointF.Empty;     // posun kresby na obrazovce (pixely)
     private string _cesta = "";             // cesta k otevřenému souboru
     private bool _jenObrysy = false;        // režim zobrazení pouze obrysů
     private bool _taham = false;            // probíhá táhnutí myší (posun)
@@ -35,7 +35,7 @@ public class MainForm : Form
 
     public MainForm(string? pocatecniSoubor)
     {
-        // Plynulejsi prekreslovani (bez blikani)
+        // Plynulejší překreslování (bez blikání)
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
 
         Text = "SvgView";
@@ -61,12 +61,10 @@ public class MainForm : Form
             _tlJenObrysy, _tlVychozi, new ToolStripSeparator(), _popisStavu
         });
 
-        // --- Posuvný panel s obrázkem ---
-        _panel = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Color.Gainsboro };
-        _obraz = new PictureBox { SizeMode = PictureBoxSizeMode.AutoSize, BackColor = Color.White };
-        _panel.Controls.Add(_obraz);
+        // --- Zobrazovací plocha (bez AutoScroll, posun řídíme sami) ---
+        _obraz = new PictureBox { Dock = DockStyle.Fill, BackColor = Color.White, SizeMode = PictureBoxSizeMode.Normal };
 
-        Controls.Add(_panel);
+        Controls.Add(_obraz);
         Controls.Add(panelNastroju);
 
         // --- Události tlačítek ---
@@ -79,10 +77,11 @@ public class MainForm : Form
         _tlVychozi.Click += (_, _) => ZaregistrujJakoVychozi();
 
         // --- Události zoomu, posunu a přetažení ---
-        _panel.MouseWheel += PriKoleckuMysi;
+        _obraz.MouseWheel += PriKoleckuMysi;
         _obraz.MouseDown += PriStiskuMysi;
         _obraz.MouseMove += PriPohybuMysi;
         _obraz.MouseUp += (_, _) => UkonciTah();
+        Resize += (_, _) => Vykresli();
 
         AllowDrop = true;
         DragEnter += PriPretazeniVstup;
@@ -142,16 +141,21 @@ public class MainForm : Form
         }
     }
 
-    // Přizpůsobí zvětšení tak, aby se celý obrázek vešel do okna.
+    // Přizpůsobí zvětšení tak, aby se celý obrázek vešel do okna (vycentrovaný).
     private void PrizpusobitOknu()
     {
         if (_obrazek == null || _okraje.Width <= 0 || _okraje.Height <= 0) return;
 
-        float sirka = Math.Max(10, _panel.ClientSize.Width - SystemInformation.VerticalScrollBarWidth);
-        float vyska = Math.Max(10, _panel.ClientSize.Height - SystemInformation.HorizontalScrollBarHeight);
+        float w = _obraz.ClientSize.Width;
+        float h = _obraz.ClientSize.Height;
+        _zoom = Math.Min(w / _okraje.Width, h / _okraje.Height);
 
-        float m = Math.Min(sirka / _okraje.Width, vyska / _okraje.Height);
-        NastavZoom(m);
+        _pan = new PointF(
+            (w - _okraje.Width * _zoom) / 2f,
+            (h - _okraje.Height * _zoom) / 2f);
+
+        Vykresli();
+        _popisStavu.Text = $"{_zoom * 100:0.#} %";
     }
 
     // Nastaví zvětšení (bez posouvání) a překreslí.
@@ -162,54 +166,51 @@ public class MainForm : Form
         _popisStavu.Text = $"{_zoom * 100:0.#} %";
     }
 
-    // Zvětší/zmenší kolem středu panelu.
+    // Zvětší/zmenší kolem středu okna.
     private void ZoomKolemStredu(float faktor)
     {
-        var stred = new Point(_panel.ClientSize.Width / 2, _panel.ClientSize.Height / 2);
+        var stred = new Point(_obraz.ClientSize.Width / 2, _obraz.ClientSize.Height / 2);
         NastavZoomKolemBodu(_zoom * faktor, stred);
     }
 
-    // Nastaví nové zvětšení tak, aby bod obrázku pod zadaným bodem panelu zůstal na místě.
-    private void NastavZoomKolemBodu(float novyZoom, Point bodVPanelu)
+    // Nastaví nové zvětšení tak, aby bod kresby pod zadaným bodem okna zůstal na místě.
+    private void NastavZoomKolemBodu(float novyZoom, Point bodOkna)
     {
         if (_obrazek == null) return;
 
         float staryZoom = _zoom;
-        float scrollX = -_panel.AutoScrollPosition.X;
-        float scrollY = -_panel.AutoScrollPosition.Y;
 
-        // Obrazové souřadnice bodu pod kurzorem
-        float obrazX = (scrollX + bodVPanelu.X) / staryZoom;
-        float obrazY = (scrollY + bodVPanelu.Y) / staryZoom;
+        // Obrazové souřadnice bodu pod kurzorem (v souřadnicích SVG kresby)
+        float obrazX = (bodOkna.X - _pan.X) / staryZoom + _okraje.Left;
+        float obrazY = (bodOkna.Y - _pan.Y) / staryZoom + _okraje.Top;
 
         _zoom = Math.Clamp(novyZoom, 0.05f, 64f);
+
+        // Posun tak, aby obrazový bod zůstal pod kurzorem
+        _pan = new PointF(
+            bodOkna.X - (obrazX - _okraje.Left) * _zoom,
+            bodOkna.Y - (obrazY - _okraje.Top) * _zoom);
+
         Vykresli();
-        _panel.PerformLayout();
-
-        // Posun scrollu tak, aby obrazový bod zůstal pod kurzorem
-        float novyScrollX = obrazX * _zoom - bodVPanelu.X;
-        float novyScrollY = obrazY * _zoom - bodVPanelu.Y;
-        _panel.AutoScrollPosition = new Point(
-            Math.Max(0, (int)Math.Round(novyScrollX)),
-            Math.Max(0, (int)Math.Round(novyScrollY)));
-
         _popisStavu.Text = $"{_zoom * 100:0.#} %";
     }
 
-    // Vykreslí SVG do bitmapy s aktuálním zvětšením a zobrazí ji.
+    // Vykreslí SVG do bitmapy velikosti okna s aktuálním zvětšením a posunem.
     private void Vykresli()
     {
         if (_svg == null || _obrazek == null) { _obraz.Image = null; return; }
 
+        int w = _obraz.ClientSize.Width;
+        int h = _obraz.ClientSize.Height;
+        if (w <= 0 || h <= 0) return;
+
         try
         {
-            int w = Math.Max(1, (int)Math.Ceiling(_okraje.Width * _zoom));
-            int h = Math.Max(1, (int)Math.Ceiling(_okraje.Height * _zoom));
-
             var info = new SKImageInfo(w, h);
             using var skBitmap = new SKBitmap(info);
             using var canvas = new SKCanvas(skBitmap);
             canvas.Clear(SKColors.White);
+            canvas.Translate(_pan.X, _pan.Y);
             canvas.Scale(_zoom, _zoom);
             canvas.Translate(-_okraje.Left, -_okraje.Top);
             _svg.Draw(canvas);   // Draw respektuje nastavený režim Wireframe
@@ -225,8 +226,7 @@ public class MainForm : Form
         }
     }
 
-    // Zoom kolečkem myši (kolem kurzoru).
-    // Rychla konverze SKBitmap -> System.Drawing.Bitmap (bez PNG kodovani).
+    // Rychlá konverze SKBitmap -> System.Drawing.Bitmap (bez PNG kódování).
     private static Bitmap SkBitmapNaBitmap(SKBitmap sk)
     {
         var bmp = new Bitmap(sk.Width, sk.Height, PixelFormat.Format32bppPArgb);
@@ -247,11 +247,12 @@ public class MainForm : Form
         return bmp;
     }
 
+    // Zoom kolečkem myši (kolem kurzoru).
     private void PriKoleckuMysi(object? sender, MouseEventArgs e)
     {
         if (_obrazek == null) return;
         float faktor = e.Delta > 0 ? 1.15f : 1f / 1.15f;
-        var bod = _panel.PointToClient(Cursor.Position);
+        var bod = _obraz.PointToClient(Cursor.Position);
         NastavZoomKolemBodu(_zoom * faktor, bod);
     }
 
@@ -269,11 +270,10 @@ public class MainForm : Form
     private void PriPohybuMysi(object? sender, MouseEventArgs e)
     {
         if (!_taham) return;
-        int dx = e.X - _zacatekTahu.X;
-        int dy = e.Y - _zacatekTahu.Y;
-        _panel.AutoScrollPosition = new Point(
-            Math.Max(0, -_panel.AutoScrollPosition.X - dx),
-            Math.Max(0, -_panel.AutoScrollPosition.Y - dy));
+        _pan.X += e.X - _zacatekTahu.X;
+        _pan.Y += e.Y - _zacatekTahu.Y;
+        _zacatekTahu = e.Location;
+        Vykresli();
     }
 
     private void UkonciTah()
