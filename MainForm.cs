@@ -315,6 +315,13 @@ public class MainForm : Form
             @"(fill\s*:\s*)[^;""']+",
             "$1none",
             RegexOptions.IgnoreCase);
+
+        // Textovym elementum pridej obrys, aby po odstraneni vyplne zustaly viditelne
+        vysledek = Regex.Replace(vysledek,
+            @"<(text|tspan|textPath)\b(?![^>]*\bstroke\s*=)",
+            "<$1 stroke=\"#000000\" stroke-width=\"0.5\"",
+            RegexOptions.IgnoreCase);
+
         return vysledek;
     }
 }
