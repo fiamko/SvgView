@@ -1,6 +1,8 @@
 // SvgView - hlavní okno aplikace.
 // Rychlé prohlížení SVG souborů s plným vzhledem (výplně i čáry),
 // zoomem kolem kurzoru, posunem a přetažením souboru do okna.
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using SkiaSharp;
 using Svg.Skia;
@@ -33,6 +35,9 @@ public class MainForm : Form
 
     public MainForm(string? pocatecniSoubor)
     {
+        // Plynulejsi prekreslovani (bez blikani)
+        SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
+
         Text = "SvgView";
         Width = 1000;
         Height = 700;
@@ -209,12 +214,8 @@ public class MainForm : Form
             canvas.Translate(-_okraje.Left, -_okraje.Top);
             _svg.Draw(canvas);   // Draw respektuje nastavený režim Wireframe
 
-            using var image = SKImage.FromBitmap(skBitmap);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-            using var ms = new MemoryStream(data.ToArray());
-
             var stare = _obraz.Image;
-            _obraz.Image = new Bitmap(ms);
+            _obraz.Image = SkBitmapNaBitmap(skBitmap);
             stare?.Dispose();
         }
         catch (Exception ex)
@@ -225,11 +226,33 @@ public class MainForm : Form
     }
 
     // Zoom kolečkem myši (kolem kurzoru).
+    // Rychla konverze SKBitmap -> System.Drawing.Bitmap (bez PNG kodovani).
+    private static Bitmap SkBitmapNaBitmap(SKBitmap sk)
+    {
+        var bmp = new Bitmap(sk.Width, sk.Height, PixelFormat.Format32bppPArgb);
+        var data = bmp.LockBits(new Rectangle(0, 0, sk.Width, sk.Height),
+            ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+        try
+        {
+            using var pix = sk.PeekPixels();
+            int velikost = sk.Width * sk.Height * 4;
+            var buffer = new byte[velikost];
+            Marshal.Copy(pix.GetPixels(), buffer, 0, velikost);
+            Marshal.Copy(buffer, 0, data.Scan0, velikost);
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+        return bmp;
+    }
+
     private void PriKoleckuMysi(object? sender, MouseEventArgs e)
     {
         if (_obrazek == null) return;
         float faktor = e.Delta > 0 ? 1.15f : 1f / 1.15f;
-        NastavZoomKolemBodu(_zoom * faktor, e.Location);
+        var bod = _panel.PointToClient(Cursor.Position);
+        NastavZoomKolemBodu(_zoom * faktor, bod);
     }
 
     // Posun obrázku táhnutím levým tlačítkem myši.
