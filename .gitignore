@@ -1,0 +1,11 @@
+# Výstupy sestavení
+bin/
+obj/
+publish/
+
+# Uživatelská nastavení
+*.user
+.vs/
+
+# Dočasné soubory
+*.tmp
